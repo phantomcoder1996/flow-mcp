@@ -146,7 +146,8 @@ server.registerTool(
   "flow_assets",
   {
     title: "List project media",
-    description: "List the images and videos in the open Flow project (title and kind). Titles can be used as 'asset:<title>' in flow_generate or with flow_download.",
+    description:
+      "List or search the images, videos, and scenes in the open Flow project (title and kind). Pass `query` to search by exact title/prompt or visual description. Titles can be used as 'asset:<title>' in flow_generate or with flow_download.",
     inputSchema: shapes.assets,
     annotations: { readOnlyHint: true, openWorldHint: true },
   },
@@ -223,6 +224,18 @@ server.registerTool(
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
   },
   (args) => reply(patient("flow_trash", core.trash(args))),
+);
+
+server.registerTool(
+  "flow_rename",
+  {
+    title: "Rename an asset in Flow",
+    description:
+      "Rename one image or video in the open Flow project to match its local filename (e.g. 'SCENE_02_SHOT_01_frame_0__take3') so later asset:<title> lookups are unambiguous.",
+    inputSchema: shapes.rename,
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
+  },
+  (args) => reply(patient("flow_rename", core.rename(args))),
 );
 
 server.registerTool(

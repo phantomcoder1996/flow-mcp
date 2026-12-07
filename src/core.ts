@@ -8,7 +8,7 @@ import { KOKORO_DEFAULT_VOICE, KOKORO_MB, KOKORO_VOICES, kokoroReady, speakWithK
 import { extractFirstFrame, extractFrameAt, extractLastFrame } from "./chain.js";
 import { burnCaptions, captionedName, captionSetup, previewCaptions, transcribe } from "./captions.js";
 import { presenter } from "./presenter.js";
-import { CLASSIC_ASPECTS, IMAGE_ASPECTS, characterLook, createCharacter, createProject, downloadAsset, downloadCollection, trashAsset, editCharacter, getFlowState, listAssets, forgetCharacter, listCharacters, rememberCharacter, runAgentBatch, runContinue, runEdit, runExtend, runGeneration } from "./flow.js";
+import { CLASSIC_ASPECTS, IMAGE_ASPECTS, characterLook, createCharacter, createProject, downloadAsset, downloadCollection, trashAsset, renameAsset, editCharacter, getFlowState, listAssets, forgetCharacter, listCharacters, rememberCharacter, runAgentBatch, runContinue, runEdit, runExtend, runGeneration } from "./flow.js";
 import { JobQueue, type Job } from "./queue.js";
 import { BIN, COMPUTER, moveToBin } from "./platform.js";
 import { TECHNIQUES, techniqueById } from "./techniques.js";
@@ -66,6 +66,12 @@ const sceneSchema = z.object({
     .boolean()
     .optional()
     .describe("Use the previous scene's finished image as an extra reference, so this scene inherits its exact drawing of the characters, style and palette. Best way to keep a set of stills on-model."),
+  title: z
+    .string()
+    .min(1)
+    .max(120)
+    .optional()
+    .describe("Exact asset name to set in Flow (e.g. 'SCENE_02_SHOT_01_frame_0__take3'). Also used as the downloaded file stem when set."),
   chain_previous: z
     .boolean()
     .optional()
@@ -131,7 +137,14 @@ export const shapes = {
   },
   cancel: { job_id: z.string() },
   retry: { job_ids: z.array(z.string()).optional().describe("Jobs to re-queue. Default: every failed job.") },
-  assets: { kind: z.enum(["image", "video", "scene"]).optional() },
+  assets: {
+    kind: z.enum(["image", "video", "scene"]).optional(),
+    query: z
+      .string()
+      .min(1)
+      .optional()
+      .describe("Optional search query: exact asset title/prompt text, or a visual description (e.g. 'blue jacket night rain')."),
+  },
   download: {
     project: z.string().min(1).describe("Local folder name under the output root."),
     assets: z.array(z.string().min(1)).max(30).default([]).describe("Titles (or title prefixes) from flow_assets, in the order they should be numbered."),
@@ -375,6 +388,10 @@ export const shapes = {
       .describe("Skip the guard that refuses to run when Flow already holds a fresh-looking continuation of this clip. Only pass it when you have checked the grid and genuinely want another paid take."),
   },
   trash: { name: z.string().min(1).describe("Exact title of the item to move to Flow's Trash, as listed by flow_assets.") },
+  rename: {
+    from: z.string().min(1).describe("Current exact title (or prefix) of the item in Flow, as listed by flow_assets."),
+    to: z.string().min(1).max(120).describe("New exact title to set in Flow (e.g. 'SCENE_02_SHOT_01_frame_0__take3')."),
+  },
   set_key: { key: z.string().min(1).max(200) },
   discard: { path: z.string().min(1).describe("A saved film, still, narration or whole project folder inside the films folder, to move to this computer's bin (Mac Trash, Windows Recycle Bin).") },
   outputs: {},
@@ -462,6 +479,7 @@ export interface Core {
   edit(a: Args<"edit">): Promise<unknown>;
   extend(a: Args<"extend">): Promise<unknown>;
   trash(a: Args<"trash">): Promise<unknown>;
+  rename(a: Args<"rename">): Promise<unknown>;
   discard(a: Args<"discard">): Promise<unknown>;
   set_key(a: Args<"set_key">): Promise<unknown>;
   continue_shot(a: Args<"continue_shot">): Promise<unknown>;
@@ -586,7 +604,7 @@ export class LocalCore implements Core {
           chain_from: chain_previous ? jobs[i - 1].id : undefined,
           reference_from: reference_previous ? jobs[i - 1].id : undefined,
           output_dir,
-          file_stem: `scene-${String(offset + i + 1).padStart(2, "0")}`,
+          file_stem: scene.title ? scene.title : `scene-${String(offset + i + 1).padStart(2, "0")}`,
         }),
       );
     }
@@ -645,9 +663,9 @@ export class LocalCore implements Core {
     return { jobs: jobs.map(jobView) };
   }
 
-  async assets({ kind }: Args<"assets">) {
+  async assets({ kind, query }: Args<"assets">) {
     if (this.queue.busy) throw new Error(BUSY);
-    return (await listAssets()).filter((a) => !kind || a.kind === kind).map(({ name, kind }) => ({ name, kind }));
+    return (await listAssets(query)).filter((a) => !kind || a.kind === kind).map(({ name, kind }) => ({ name, kind }));
   }
 
   async download({ project, assets, quality, collection }: Args<"download">) {
@@ -802,6 +820,12 @@ export class LocalCore implements Core {
   async trash({ name }: Args<"trash">) {
     if (this.queue.busy) throw new Error(BUSY);
     return trashAsset(name);
+  }
+
+  async rename({ from, to }: Args<"rename">) {
+    if (this.queue.busy) throw new Error(BUSY);
+    const renamed = await renameAsset(from, to);
+    return { renamed, from, to };
   }
 
   async new_project({ title }: Args<"new_project">) {
