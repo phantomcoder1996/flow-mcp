@@ -567,7 +567,9 @@ export function stageCopy(file: string, dest: string): void {
 async function uploadAsset(page: Page, job: Job, file: string, label: string): Promise<string> {
   if (file.startsWith(ASSET_PREFIX)) return file.slice(ASSET_PREFIX.length).trim();
   if (!existsSync(file)) throw new Error(`File not found: ${file}`);
-  const name = `fm-${job.id}-${label}${extname(file).toLowerCase()}`;
+  const ext = extname(file).toLowerCase();
+  const baseStem = basename(file, extname(file)).replace(/[^a-zA-Z0-9._-]+/g, "_");
+  const name = baseStem ? `${baseStem}${ext}` : `fm-${job.id}-${label}${ext}`;
   const staged = join(mkdtempSync(join(tmpdir(), "flow-mcp-")), name);
   stageCopy(file, staged);
   await scrollToTop(page);
@@ -581,13 +583,23 @@ async function uploadAsset(page: Page, job: Job, file: string, label: string): P
 
 const escapeRe = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
-// Options read "<name>", "<name> Image|Video|Avatar" or "<voice> <description>", so match on the leading name.
-const optionByName = (list: Locator, name: string) =>
-  list.getByRole("option", { name: new RegExp(`^${escapeRe(name)}`, "i") }).first();
+// Options read "<name>", "<name> Image|Video|Avatar" or "<voice> <description>", so match on the leading name
+// and, when kind is "image", never pick a Video option.
+const optionByName = (list: Locator, name: string, kind?: "image" | "video") => {
+  const esc = escapeRe(name);
+  if (kind === "image") {
+    const exactImg = list.getByRole("option", { name: new RegExp(`^${esc}(?:\\s+(?:Image|Avatar))?$`, "i") }).first();
+    return exactImg.or(
+      list.getByRole("option", { name: new RegExp(`^${esc}(?!.*\\bVideo\\s*$)`, "i") }).first(),
+    ).first();
+  }
+  const exactAny = list.getByRole("option", { name: new RegExp(`^${esc}(?:\\s+(?:Image|Video|Avatar))?$`, "i") }).first();
+  return exactAny.or(list.getByRole("option", { name: new RegExp(`^${esc}`, "i") }).first()).first();
+};
 
 // The frame pickers attach on click; the ingredients picker only previews and needs "Add to prompt".
 // Option names are "<asset name>" or "<asset name> Image|Video", so match on the prefix.
-export async function attachAsset(page: Page, opener: Locator, assetName: string): Promise<void> {
+export async function attachAsset(page: Page, opener: Locator, assetName: string, kind?: "image" | "video"): Promise<void> {
   const list = page.getByRole("listbox", { name: "Asset list" });
   const all = page.getByRole("tab", { name: "All", exact: true });
   const shows = (l: Locator, ms: number) => l.waitFor({ state: "visible", timeout: ms }).then(() => true, () => false);
@@ -611,15 +623,30 @@ export async function attachAsset(page: Page, opener: Locator, assetName: string
     await pause(page, 1000);
   }
   await list.waitFor({ state: "visible", timeout: 10_000 });
-  let option = optionByName(list, assetName);
+  let option = optionByName(list, assetName, kind);
+  // If the asset isn't in the initial viewport of "All", use the modal's "Search assets" box before cycling tabs.
+  if (!(await option.isVisible().catch(() => false))) {
+    const modalSearch = page.getByRole("textbox", { name: "Search assets", exact: true });
+    if (await modalSearch.isVisible().catch(() => false)) {
+      await modalSearch.click();
+      await modalSearch.fill(assetName);
+      await pause(page, 1200);
+      option = optionByName(list, assetName, kind);
+    }
+  }
   // Voices, characters and avatars live behind their own tabs, so look there when "All" does not have it.
   if (!(await option.isVisible().catch(() => false))) {
+    const modalSearch = page.getByRole("textbox", { name: "Search assets", exact: true });
+    if ((await modalSearch.isVisible().catch(() => false)) && (await modalSearch.inputValue().catch(() => ""))) {
+      await modalSearch.fill("");
+      await pause(page, 600);
+    }
     for (const tab of ["Voices", "Characters", "Avatars", "Uploads"]) {
       const t = page.getByRole("tab", { name: tab, exact: true });
       if (!(await t.isVisible().catch(() => false))) continue;
       await t.click();
       await pause(page, 1200);
-      option = optionByName(list, assetName);
+      option = optionByName(list, assetName, kind);
       if (await option.isVisible().catch(() => false)) break;
     }
   }
@@ -1099,12 +1126,15 @@ export async function downloadCollection(name: string, dir: string): Promise<str
 // tile to our own scene name fixes it at the source - the user's suggestion, and the right one.
 async function renameTile(page: Page, tile: Locator, title: string): Promise<boolean> {
   try {
-    await hoverTile(page, tile);
+    await hoverTile(page, tile, 250);
     const more = tile.getByRole("button", { name: "More options" });
-    if (!(await more.isVisible({ timeout: 3000 }).catch(() => false))) return false;
-    await more.click();
+    if (await more.waitFor({ state: "visible", timeout: 3000 }).then(() => true, () => false)) {
+      await more.click();
+    } else {
+      await tile.click({ button: "right" });
+    }
     const rename = page.getByRole("menuitem", { name: "Rename", exact: true });
-    if (!(await rename.isVisible({ timeout: 4000 }).catch(() => false))) {
+    if (!(await rename.waitFor({ state: "visible", timeout: 4000 }).then(() => true, () => false))) {
       await page.keyboard.press("Escape");
       return false;
     }
@@ -1240,6 +1270,7 @@ async function ensureProjectGrid(page: Page): Promise<void> {
     await page.goto(inEnglish(root), { waitUntil: "domcontentloaded" });
     await pause(page, 2500);
   }
+  await clearSearch(page);
   await showAllMedia(page, true);
   await pause(page, 800);
   await scrollToTop(page);
@@ -1266,10 +1297,10 @@ export async function runGeneration(job: Job): Promise<string[]> {
   }
 
   if (s.first_frame) {
-    await attachAsset(page, page.getByRole("button", { name: "Start", exact: true }), await uploadAsset(page, job, s.first_frame, "start"));
+    await attachAsset(page, page.getByRole("button", { name: "Start", exact: true }), await uploadAsset(page, job, s.first_frame, "start"), "image");
   }
   if (s.last_frame) {
-    await attachAsset(page, page.getByRole("button", { name: "End", exact: true }), await uploadAsset(page, job, s.last_frame, "end"));
+    await attachAsset(page, page.getByRole("button", { name: "End", exact: true }), await uploadAsset(page, job, s.last_frame, "end"), "image");
   }
   // Flow's composer offers Frames OR Ingredients, never both: a clip with first/last frames cannot also carry
   // reference images. The frames already pin the look, so the references are dropped and the job says so.
@@ -1282,7 +1313,7 @@ export async function runGeneration(job: Job): Promise<string[]> {
   }
   for (const [i, ref] of (s.reference_images ?? []).entries()) {
     const name = await uploadAsset(page, job, ref, `ref${i + 1}`);
-    await attachAsset(page, page.getByRole("button", { name: "Add ingredients to the prompt box" }), name);
+    await attachAsset(page, page.getByRole("button", { name: "Add ingredients to the prompt box" }), name, "image");
   }
   const wanted = (s.reference_images ?? []).length;
   if (wanted) {
@@ -1308,7 +1339,7 @@ export async function runGeneration(job: Job): Promise<string[]> {
     // Flow names clips itself and reuses those names, so two takes of one scene come back identically titled and
     // neither can be found by name afterwards. Renaming each finished tile to the scene's own file stem makes every
     // later lookup - download, continue, assemble - unambiguous. Best effort: a failed rename must not lose the clip.
-    const newTitle = `${basename(s.output_dir)}-${label}`;
+    const newTitle = s.title ? (fresh.length > 1 ? `${s.title}-v${i + 1}` : s.title) : `${basename(s.output_dir)}-${label}`;
     const renamed = await renameTile(page, mediaTile(page, id), newTitle).catch(() => false);
     if (renamed) job.note = [job.note, `renamed in Flow to ${newTitle}`].filter(Boolean).join(" · ");
     await pause(page, 800);
@@ -1329,12 +1360,9 @@ export interface FlowAsset {
   id?: string;
 }
 
-// Walks the virtualised grid from the top and collects every tile it passes. Recycled tiles sometimes have no
-// media id yet, so entries are keyed by title and the id is filled in from whichever pass saw it.
-async function scanGrid(page: Page, stopAt?: (assets: FlowAsset[]) => boolean): Promise<FlowAsset[]> {
-  await dismissOverlays(page);
-  await showAllMedia(page);
-  await pause(page, 600);
+// Walks the currently visible/filtered virtualised grid from the top and collects every tile it passes.
+// Recycled tiles sometimes have no media id yet, so entries are keyed by title and the id is filled in from whichever pass saw it.
+async function collectGridTiles(page: Page, stopAt?: (assets: FlowAsset[]) => boolean): Promise<FlowAsset[]> {
   await scrollToTop(page);
   const seen = new Map<string, FlowAsset>();
   for (let step = 0; step < 200; step++) {
@@ -1370,6 +1398,68 @@ async function scanGrid(page: Page, stopAt?: (assets: FlowAsset[]) => boolean): 
     await pause(page, 700);
   }
   return [...seen.values()];
+}
+
+async function scanGrid(page: Page, stopAt?: (assets: FlowAsset[]) => boolean): Promise<FlowAsset[]> {
+  await dismissOverlays(page);
+  await showAllMedia(page);
+  await pause(page, 600);
+  return collectGridTiles(page, stopAt);
+}
+
+// Clears Flow's project search bar if anything is typed in it so the full grid is restored.
+async function clearSearch(page: Page): Promise<void> {
+  const clearBtn = page.getByRole("button", { name: "Clear search input", exact: true });
+  if (await clearBtn.isVisible().catch(() => false)) {
+    await clearBtn.click({ timeout: 4000 }).catch(() => {});
+    await pause(page, 600);
+    return;
+  }
+  const box = page.getByRole("textbox", { name: "Search", exact: true });
+  if ((await box.isVisible().catch(() => false)) && (await box.inputValue().catch(() => ""))) {
+    await box.click({ timeout: 4000 }).catch(() => {});
+    await page.keyboard.press("ControlOrMeta+a");
+    await page.keyboard.press("Backspace");
+    await page.keyboard.press("Enter");
+    await pause(page, 600);
+  }
+}
+
+// Drives Flow's project search bar ("Text matches" first, then "Related results" after Enter).
+// Callers looking for an exact asset must still filter the returned tiles and call clearSearch(page) when done.
+async function searchGrid(
+  page: Page,
+  query: string,
+  options: { related?: boolean; stopAt?: (assets: FlowAsset[]) => boolean } = {},
+): Promise<FlowAsset[] | null> {
+  await scrollToTop(page);
+  const box = page.getByRole("textbox", { name: "Search", exact: true });
+  if (!(await box.isVisible().catch(() => false))) return null;
+  await box.click({ timeout: 5000 });
+  await box.fill(query);
+  if (options.related) {
+    await page.keyboard.press("Enter");
+    await pause(page, 1800);
+  } else {
+    // Live-typing immediately shows "Text matches"; press Enter as well so full server-side matches load if needed.
+    await page.keyboard.press("Enter");
+    await pause(page, 1200);
+  }
+  return collectGridTiles(page, options.stopAt);
+}
+
+// Finds an asset using Flow's search bar first (leaving the search active so tileOf() stays mounted),
+// falling back to a full grid scan if the search bar is unavailable or misses it.
+async function findAsset(
+  page: Page,
+  query: string,
+  matches: (a: FlowAsset) => boolean,
+): Promise<FlowAsset | undefined> {
+  const searched = await searchGrid(page, query, { stopAt: (assets) => assets.some(matches) });
+  const hit = searched?.find(matches);
+  if (hit) return hit;
+  await clearSearch(page);
+  return (await scanGrid(page, (assets) => assets.some(matches))).find(matches);
 }
 
 // Characters live in their own left-nav section. With none yet, Flow shows a template chooser instead, so only
@@ -1491,13 +1581,22 @@ export async function editCharacter(name: string, change?: string, job?: Job): P
   return { name, portrait, note };
 }
 
-export async function listAssets(): Promise<FlowAsset[]> {
+export async function listAssets(query?: string): Promise<FlowAsset[]> {
   const state = await getFlowState();
   if (!state.signedIn || !state.inProject) throw new Error(state.hint);
   const page = await getFlowPage();
   // From a scene, clip or character view the grid is not on screen, and the scan found nothing at all (2026-10-12:
   // a scene open in Flow listed as "no scenes"). Go back to the project's All media first.
   await ensureProjectGrid(page);
+  if (query) {
+    try {
+      const found = await searchGrid(page, query, { related: true });
+      if (found) return found;
+    } finally {
+      await clearSearch(page);
+      await scrollToTop(page);
+    }
+  }
   const assets = await scanGrid(page);
   await scrollToTop(page);
   return assets;
@@ -1510,10 +1609,30 @@ export async function downloadAsset(name: string, targetStem: string, quality: D
   const page = await getFlowPage();
   await ensureProjectGrid(page);
   const matches = (a: FlowAsset) => a.name.toLowerCase().startsWith(name.toLowerCase());
-  const found = (await scanGrid(page, (assets) => assets.some(matches))).find(matches);
-  if (!found) throw new Error(`No asset whose title starts with "${name}". Use flow_assets to list titles.`);
-  if (found.kind === "scene") return downloadScene(page, found, targetStem);
-  return downloadTile(page, tileOf(page, found), targetStem, quality);
+  try {
+    const found = await findAsset(page, name, matches);
+    if (!found) throw new Error(`No asset whose title starts with "${name}". Use flow_assets to list titles.`);
+    if (found.kind === "scene") return await downloadScene(page, found, targetStem);
+    return await downloadTile(page, tileOf(page, found), targetStem, quality);
+  } finally {
+    await clearSearch(page).catch(() => {});
+  }
+}
+
+// Renames an existing image or video in the open project to a deterministic handle (e.g. matching local filenames).
+export async function renameAsset(name: string, toTitle: string): Promise<boolean> {
+  const state = await getFlowState();
+  if (!state.signedIn || !state.inProject) throw new Error(state.hint);
+  const page = await getFlowPage();
+  await ensureProjectGrid(page);
+  const matches = (a: FlowAsset) => a.name.toLowerCase() === name.toLowerCase() || a.name.toLowerCase().startsWith(name.toLowerCase());
+  try {
+    const found = await findAsset(page, name, matches);
+    if (!found) throw new Error(`No asset whose title matches "${name}". Use flow_assets to list titles.`);
+    return await renameTile(page, tileOf(page, found), toTitle);
+  } finally {
+    await clearSearch(page).catch(() => {});
+  }
 }
 
 // Moves one item in the open project to Flow's Trash. Flow keeps it there with Restore and Delete permanently, so this
@@ -1557,20 +1676,28 @@ export async function trashAsset(name: string): Promise<{ trashed: string }> {
   if (!state.signedIn || !state.inProject) throw new Error(state.hint);
   const page = await getFlowPage();
   await ensureProjectGrid(page);
-  const same = (await scanGrid(page)).filter((a) => a.name === name);
-  if (!same.length) throw new Error(`Nothing in the open project is called "${name}".`);
-  const copies = await countTitled(page, name);
-  if (copies > 1) throw new Error(`${copies} items are called "${name}", so it isn't clear which one to trash. Rename one in Flow first.`);
-  // Scan again, stopping on the tile so it stays mounted in the virtual grid (no scrollToTop before acting on it).
-  await scanGrid(page, (seen) => seen.some((a) => a.name === name));
-  const tile = tileOf(page, same[0]);
-  await hoverTile(page, tile);
-  await tile.getByRole("button", { name: "More options" }).click();
-  await page.getByRole("menuitem", { name: "Move to trash", exact: true }).click();
-  await pause(page, 2000);
-  if (await tile.count()) throw new Error(`"${name}" is still in the project - Flow did not move it to Trash.`);
-  await scrollToTop(page);
-  return { trashed: name };
+  try {
+    let same = (await searchGrid(page, name))?.filter((a) => a.name === name) ?? [];
+    if (!same.length) {
+      await clearSearch(page);
+      same = (await scanGrid(page)).filter((a) => a.name === name);
+    }
+    if (!same.length) throw new Error(`Nothing in the open project is called "${name}".`);
+    const copies = await countTitled(page, name);
+    if (copies > 1) throw new Error(`${copies} items are called "${name}", so it isn't clear which one to trash. Rename one in Flow first.`);
+    // Scan again, stopping on the tile so it stays mounted in the virtual grid (no scrollToTop before acting on it).
+    await collectGridTiles(page, (seen) => seen.some((a) => a.name === name));
+    const tile = tileOf(page, same[0]);
+    await hoverTile(page, tile);
+    await tile.getByRole("button", { name: "More options" }).click();
+    await page.getByRole("menuitem", { name: "Move to trash", exact: true }).click();
+    await pause(page, 2000);
+    if (await tile.count()) throw new Error(`"${name}" is still in the project - Flow did not move it to Trash.`);
+    await scrollToTop(page);
+    return { trashed: name };
+  } finally {
+    await clearSearch(page).catch(() => {});
+  }
 }
 
 // A scene's tile menu downloads a ZIP of its loose clips, which is not what anyone wants. The whole scene comes out as
@@ -1745,8 +1872,11 @@ export async function runEdit(job: Job): Promise<string[]> {
   // back to the top after the scan would unmount the tile we are about to click (the grid is virtualised).
   const before = await mediaIds(page);
   const matches = (a: FlowAsset) => a.kind === "video" && a.name.toLowerCase().startsWith(title.toLowerCase());
-  const found = (await scanGrid(page, (assets) => assets.some(matches))).find(matches);
-  if (!found) throw new Error(`No video whose title starts with "${title}". Use flow_assets to list titles.`);
+  const found = await findAsset(page, title, matches);
+  if (!found) {
+    await clearSearch(page).catch(() => {});
+    throw new Error(`No video whose title starts with "${title}". Use flow_assets to list titles.`);
+  }
 
   const tile = tileOf(page, found);
   await tile.scrollIntoViewIfNeeded();
@@ -2223,8 +2353,11 @@ export async function runContinue(job: Job): Promise<string[]> {
   await ensureProjectGrid(page);
   const wanted = s.continue_from!.toLowerCase();
   const matches = (a: FlowAsset) => a.kind === "video" && a.name.toLowerCase().startsWith(wanted);
-  const source = (await scanGrid(page, (assets) => assets.some(matches))).find(matches);
-  if (!source) throw new Error(`No video whose title starts with "${s.continue_from}". Use flow_assets to list titles.`);
+  const source = await findAsset(page, s.continue_from!, matches);
+  if (!source) {
+    await clearSearch(page).catch(() => {});
+    throw new Error(`No video whose title starts with "${s.continue_from}". Use flow_assets to list titles.`);
+  }
 
   try {
     // 1. Open the clip and park the playhead on its final frame, then let Flow save that frame as an image.

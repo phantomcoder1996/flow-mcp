@@ -76,6 +76,7 @@ export class RemoteCore implements Core {
   edit = (a: unknown) => call("edit", a);
   extend = (a: unknown) => call("extend", a);
   trash = (a: unknown) => call("trash", a);
+  rename = (a: unknown) => call("rename", a);
   discard = (a: unknown) => call("discard", a);
   set_key = (a: unknown) => call("set_key", a);
   continue_shot = (a: unknown) => call("continue_shot", stageFiles(a));

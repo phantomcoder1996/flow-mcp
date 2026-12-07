@@ -35,6 +35,7 @@ export interface SceneParams {
   continue_mode?: "exact" | "likeness";
   retries?: number;
   download_quality?: "original" | "upscaled";
+  title?: string;
   output_dir: string;
   file_stem: string;
 }
