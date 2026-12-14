@@ -573,34 +573,22 @@ export class LocalCore implements Core {
     const jobs: Job[] = [];
     for (const [i, { chain_previous, reference_previous, technique, outfit, on_screen_text, ...scene }] of scenes.entries()) {
       const phrase = technique ? techniqueById(technique)!.phrase : "";
-      // A referenced character must come out identical, not merely similar, so the scene says so explicitly. The
-      // wording stays medium-neutral: the same lock has to serve a flat cartoon character and a photoreal avatar.
-      const cast = (scene.reference_images ?? [])
-        .filter((r) => r.startsWith("asset:"))
-        .map((r) => r.slice(6).trim())
-        .filter((n) => characterLook(n) !== undefined || /^[\w .'-]{1,60}$/.test(n));
-      // With an outfit the lock still pins face, hair and build, but the clothes come from the scene: otherwise the
-      // saved look (Skye's denim shirt) fights a costume the prompt asks for.
-      const lock = cast.length
-        ? ` CHARACTER LOCK — ${cast.join(" and ")} must match the reference image exactly, as if copying it: same head shape and size, same face, same eyes, same hair, same skin, same build and proportions,${outfit ? "" : " same clothing items in the same colours,"} same hands, and the same rendering style and level of realism as the reference. Never redesign, ${outfit ? "" : "restyle, "}re-proportion, re-age or re-colour them${outfit ? "" : ", and never swap an item for a similar one"}.${cast
-            .map((n) => (characterLook(n) ? ` ${n} is exactly: ${characterLook(n)}.` : ""))
-            .join("")}${outfit ? ` WARDROBE IN THIS SCENE: ${outfit.trim().replace(/\.$/, "")}. This replaces any clothing in the reference image or the description above, and stays identical for the whole scene.` : ""}`
-        : "";
-      // Omni burns its own subtitles into talking clips now and then, garbled ("thyel", "voch"), even when the prompt
-      // says "no captions" near the end (protein soda clip 1, 15 credits). Every video therefore opens AND closes on it,
-      // unless the scene really wants words in the picture. Captions are added afterwards by flow_captions.
+      // Omni burns its own subtitles into talking clips now and then unless told otherwise.
+      // Only add the no-text instruction on video clips when on_screen_text is not requested and the prompt doesn't already include it.
       const noText = scene.type !== "image" && !on_screen_text;
-      const textFirst = noText ? "NO SUBTITLES, NO CAPTIONS, NO TEXT OF ANY KIND ON SCREEN. " : "";
-      const textLast = noText
-        ? " NO TEXT ON SCREEN: never add subtitles, captions, titles, speech transcripts, words or letters anywhere in the picture, at any moment; any speech is heard only, never written."
-        : "";
-      const inherit = reference_previous
-        ? " Match the previous image exactly for the subject's appearance, colour palette, lighting and rendering style; this is the same scene a moment later."
+      const hasNoText = /\bNO SUBTITLES\b|\bNO TEXT ON SCREEN\b/i.test(scene.prompt);
+      const textFirst = noText && !hasNoText ? "NO SUBTITLES, NO CAPTIONS, NO TEXT OF ANY KIND ON SCREEN. " : "";
+      const textLast =
+        noText && !hasNoText
+          ? " NO TEXT ON SCREEN: never add subtitles, captions, titles, speech transcripts, words or letters anywhere in the picture, at any moment; any speech is heard only, never written."
+          : "";
+      const outfitNote = outfit
+        ? ` WARDROBE IN THIS SCENE: ${outfit.trim().replace(/\.$/, "")}.`
         : "";
       jobs.push(
         this.queue.add({
           ...scene,
-          prompt: `${textFirst}${scene.prompt.trim().replace(/\.?$/, ".")}${phrase ? ` ${phrase}` : ""}${lock}${inherit}${textLast}`,
+          prompt: `${textFirst}${scene.prompt.trim().replace(/\.?$/, ".")}${phrase ? ` ${phrase}` : ""}${outfitNote}${textLast}`,
           chain_from: chain_previous ? jobs[i - 1].id : undefined,
           reference_from: reference_previous ? jobs[i - 1].id : undefined,
           output_dir,

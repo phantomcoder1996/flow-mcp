@@ -669,7 +669,27 @@ async function typePrompt(page: Page, prompt: string): Promise<void> {
   await page.keyboard.press("ControlOrMeta+a");
   await page.keyboard.press("Delete");
   // Enter submits in Flow, so the prompt goes in as a single line.
-  await page.keyboard.type(prompt.replace(/\s*\n+\s*/g, " ").trim(), { delay: 8 });
+  const singleLine = prompt.replace(/\s*\n+\s*/g, " ").trim();
+  // Support inline @mentions (characters, props, locations) via Flow's ProseMirror @-autocomplete picker.
+  const parts = singleLine.split(/(@[A-Za-z0-9_.-]+)/g);
+  for (const part of parts) {
+    if (!part) continue;
+    if (part.startsWith("@") && part.length > 1) {
+      const handle = part.slice(1);
+      await page.keyboard.type(part, { delay: 18 });
+      const mentionOption = page
+        .locator('.cdk-overlay-container [role="option"], [role="listbox"] [role="option"]')
+        .filter({ hasText: new RegExp(`^\\s*@?${handle.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(\\s|$)`, "i") })
+        .first();
+      const appeared = await mentionOption.waitFor({ state: "visible", timeout: 1200 }).then(() => true, () => false);
+      if (appeared) {
+        await mentionOption.click({ timeout: 3000 }).catch(() => {});
+        await pause(page, 300);
+      }
+    } else {
+      await page.keyboard.type(part, { delay: 8 });
+    }
+  }
   await pause(page, 500);
 }
 
