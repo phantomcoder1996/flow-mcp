@@ -676,17 +676,29 @@ async function typePrompt(page: Page, prompt: string): Promise<void> {
     if (!part) continue;
     if (part.startsWith("@") && part.length > 1) {
       const handle = part.slice(1);
+      const escaped = handle.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
       await page.keyboard.type(part, { delay: 18 });
-      const mentionOption = page
-        .locator('.cdk-overlay-container [role="option"], [role="listbox"] [role="option"]')
-        .filter({ hasText: new RegExp(`^\\s*@?${handle.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(\\s|$)`, "i") })
-        .first();
-      const appeared = await mentionOption.waitFor({ state: "visible", timeout: 1200 }).then(() => true, () => false);
-      if (appeared) {
-        await mentionOption.click({ timeout: 3000 }).catch(() => {});
-        await pause(page, 300);
+      const overlay = page.locator('.cdk-overlay-container [role="listbox"], .cdk-overlay-container [role="menu"], [role="listbox"]').first();
+      const popupOpen = await overlay.waitFor({ state: "visible", timeout: 2000 }).then(() => true, () => false);
+      if (popupOpen) {
+        const mentionOption = page
+          .locator('.cdk-overlay-container [role="option"], [role="listbox"] [role="option"], .cdk-overlay-container [role="menuitem"]')
+          .filter({ hasText: new RegExp(`\\b${escaped}\\b`, "i") })
+          .first();
+        const hasOption = await mentionOption.waitFor({ state: "visible", timeout: 1500 }).then(() => true, () => false);
+        if (hasOption) {
+          await mentionOption.click({ timeout: 3000 }).catch(() => {});
+          await overlay.waitFor({ state: "hidden", timeout: 2000 }).catch(() => {});
+        } else {
+          await page.keyboard.press("Escape").catch(() => {});
+          await overlay.waitFor({ state: "hidden", timeout: 1500 }).catch(() => {});
+        }
       }
+      // Always restore focus to the ProseMirror prompt box so subsequent text never lands in a search input.
+      await box.focus().catch(() => {});
+      await pause(page, 250);
     } else {
+      await box.focus().catch(() => {});
       await page.keyboard.type(part, { delay: 8 });
     }
   }
