@@ -1202,20 +1202,55 @@ async function downloadTile(page: Page, target: Locator | TileResolver, targetSt
   throw lastError;
 }
 
-// The left-hand "Project navigation" (All media, Images, Videos, Characters...). Its Collapse button (a setting Flow
-// keeps for every project) turns it into a strip of icons with no labels, and getByText("Characters") then found
-// nothing visible. Each item's text holds its icon name and its label whether or not the label shows, so it is found by
-// label in both states. (Why the menu used to vanish altogether: see leaveSideMenu.)
+const PROJECT_NAV_ICONS: Record<string, string[]> = {
+  "All media": ["grid_view", "apps"],
+  Images: ["image"],
+  Videos: ["videocam"],
+  Characters: ["accessibility_new"],
+  Scenebuilder: ["movie"],
+};
+
+// Project navigation (All media, Images, Videos, Characters, Scenebuilder) lives either in the legacy left-hand
+// "Project navigation" drawer or in the newer top-bar icon pill. Match by label, aria-label, or Material icon ligature.
 async function clickProjectNav(page: Page, item: string): Promise<boolean> {
-  const button = page
+  const sideNavButton = page
     .getByRole("navigation", { name: "Project navigation" })
     .locator("button, a")
     .filter({ hasText: new RegExp(`${item}\\s*$`) })
     .first();
-  if (!(await button.isVisible().catch(() => false))) return false;
-  await button.click({ timeout: 5000 });
-  await leaveSideMenu(page);
-  return true;
+  if (await sideNavButton.isVisible().catch(() => false)) {
+    await sideNavButton.click({ timeout: 5000 });
+    await leaveSideMenu(page);
+    return true;
+  }
+
+  const byLabel = page
+    .locator("button, a, [role='tab']")
+    .filter({ hasText: new RegExp(`^\\s*${item}\\s*$`, "i") })
+    .first();
+  if (await byLabel.isVisible().catch(() => false)) {
+    await byLabel.click({ timeout: 5000 });
+    return true;
+  }
+
+  const byAria = page.getByRole("button", { name: new RegExp(`^${item}$`, "i") }).first();
+  if (await byAria.isVisible().catch(() => false)) {
+    await byAria.click({ timeout: 5000 });
+    return true;
+  }
+
+  const icons = PROJECT_NAV_ICONS[item] ?? [];
+  for (const icon of icons) {
+    const byIcon = page
+      .locator("button, a, [role='tab']")
+      .filter({ hasText: new RegExp(`^\\s*${icon}\\s*$`) })
+      .first();
+    if (await byIcon.isVisible().catch(() => false)) {
+      await byIcon.click({ timeout: 5000 });
+      return true;
+    }
+  }
+  return false;
 }
 
 // The left-hand menu is a Material drawer, and Escape shuts it whenever the keyboard focus is inside it. Clicking
@@ -1235,7 +1270,7 @@ async function openProjectNav(page: Page, item: string): Promise<void> {
   // A page load shows the menu again in whatever state the user keeps it, and changes nothing about that choice.
   await page.goto(inEnglish(page.url()), { waitUntil: "domcontentloaded" });
   await pause(page, 3000);
-  if (!(await clickProjectNav(page, item))) throw new Error(`Flow's left-hand menu is not showing, so "${item}" could not be opened. Show the menu in the Flow window and try again.`);
+  if (!(await clickProjectNav(page, item))) throw new Error(`Flow's project navigation (top bar or left-hand menu) is not showing, so "${item}" could not be opened. Show the navigation bar in the Flow window and try again.`);
 }
 
 // All media: through the left-hand menu when it shows. When it does not (collapsed and scrolled away), the top bar's
