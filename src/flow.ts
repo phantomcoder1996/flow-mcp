@@ -1223,15 +1223,15 @@ async function downloadTile(page: Page, target: Locator | TileResolver, targetSt
 }
 
 const PROJECT_NAV_ICONS: Record<string, string[]> = {
-  "All media": ["grid_view", "apps"],
-  Images: ["image"],
-  Videos: ["videocam"],
-  Characters: ["accessibility_new"],
-  Scenebuilder: ["movie"],
+  "All media": ["grid_view", "apps", "dashboard"],
+  Images: ["image", "photo"],
+  Videos: ["videocam", "video_library"],
+  Characters: ["accessibility_new", "accessibility", "emoji_people", "person"],
+  Scenebuilder: ["movie", "clapperboard"],
 };
 
 // Project navigation (All media, Images, Videos, Characters, Scenebuilder) lives either in the legacy left-hand
-// "Project navigation" drawer or in the newer top-bar icon pill. Match by label, aria-label, or Material icon ligature.
+// "Project navigation" drawer or in the newer top-bar icon pill. Match by label, aria-label/tooltip, or icon ligature.
 async function clickProjectNav(page: Page, item: string): Promise<boolean> {
   const sideNavButton = page
     .getByRole("navigation", { name: "Project navigation" })
@@ -1244,8 +1244,25 @@ async function clickProjectNav(page: Page, item: string): Promise<boolean> {
     return true;
   }
 
+  const reContains = new RegExp(item.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "i");
+  for (const role of ["button", "radio", "tab", "link"] as const) {
+    const byRole = page.getByRole(role, { name: reContains }).first();
+    if (await byRole.isVisible().catch(() => false)) {
+      await byRole.click({ timeout: 5000 });
+      return true;
+    }
+  }
+
+  const byAttr = page
+    .locator(`[aria-label*="${item}" i], [mattooltip*="${item}" i], [title*="${item}" i]`)
+    .first();
+  if (await byAttr.isVisible().catch(() => false)) {
+    await byAttr.click({ timeout: 5000 });
+    return true;
+  }
+
   const byLabel = page
-    .locator("button, a, [role='tab']")
+    .locator("button, a, [role='tab'], [role='radio']")
     .filter({ hasText: new RegExp(`^\\s*${item}\\s*$`, "i") })
     .first();
   if (await byLabel.isVisible().catch(() => false)) {
@@ -1253,16 +1270,10 @@ async function clickProjectNav(page: Page, item: string): Promise<boolean> {
     return true;
   }
 
-  const byAria = page.getByRole("button", { name: new RegExp(`^${item}$`, "i") }).first();
-  if (await byAria.isVisible().catch(() => false)) {
-    await byAria.click({ timeout: 5000 });
-    return true;
-  }
-
   const icons = PROJECT_NAV_ICONS[item] ?? [];
   for (const icon of icons) {
     const byIcon = page
-      .locator("button, a, [role='tab']")
+      .locator("button, a, [role='tab'], [role='radio']")
       .filter({ hasText: new RegExp(`^\\s*${icon}\\s*$`) })
       .first();
     if (await byIcon.isVisible().catch(() => false)) {
